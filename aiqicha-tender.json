@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "aiqicha-tender",
+  "name": "爱企查·招投标",
+  "vendor": "爱企查",
+  "icon": "./assets/aqc_tender.svg",
+  "category": "工具与能力",
+  "summary": "招标与中标公告检索 / 采购意向 / 拟在建项目 / 公告详情 / 企业招投标记录"
+}

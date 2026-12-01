@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "detail": "README.md",
+    "title": "Aiqicha Tender and Bidding",
+    "description": "Connect the Aiqicha tender and bidding MCP service through OAuth. Sign in once in the browser, then search tender, award, procurement-intention and planned-project notices, read notice details, and look up a company's bidding records."
+  }
+}
