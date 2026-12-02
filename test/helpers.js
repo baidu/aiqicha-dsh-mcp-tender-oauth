@@ -82,6 +82,9 @@ export async function startMockAuthServer(options = {}) {
   };
 }
 
+/** credentials-local 认识的记录类型；其他 kind 会让宿主启动失败。 */
+const RECORD_KINDS = new Set(['api-key', 'grant']);
+
 /** 内存版凭据提供方，只实现插件用到的方法。 */
 export function createFakeCredentials() {
   const records = new Map();
@@ -119,6 +122,7 @@ export function createFakeCredentials() {
         const next = await mutate(records.get(key));
         if (next !== undefined) {
           // credentials-local 先严格校验，再把记录序列化到磁盘。
+          assert.ok(RECORD_KINDS.has(next.kind), `凭据记录 kind "${next.kind}" 必须是 api-key 或 grant`);
           assert.deepEqual(next.payload, JSON.parse(JSON.stringify(next.payload)), '凭据 payload 必须是 JSON 值');
           records.set(key, next);
           notify(key);

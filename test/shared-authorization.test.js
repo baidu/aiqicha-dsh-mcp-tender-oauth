@@ -49,6 +49,14 @@ async function expectState(plugins, expected) {
     .every((snapshot) => snapshot.state === expected));
 }
 
+/** 取授权记录：租约和授权同用 grant 类型，授权记录的键不带 -authorize 后缀。 */
+function grantEntry(credentials) {
+  const entry = [...credentials.records.entries()]
+    .find(([key, record]) => record.kind === 'grant' && !key.endsWith('-authorize'));
+  assert.ok(entry, '未找到授权记录');
+  return entry;
+}
+
 test('服务名不影响共享授权，显式回调端口隔离授权', () => {
   assert.equal(isSharedConfig(resolveConfig({ serverName: 'custom' }), 'web'), true);
   assert.equal(isSharedConfig(resolveConfig({ callbackPort: 51020 }), 'web'), false);
@@ -107,8 +115,11 @@ test('断开期间完成的共享授权不会写回或注册 MCP', async (t) => 
   assert.equal(disconnected.revoked, true);
   assert.equal(manager.calls.length, 0);
   assert.equal((await plugin.status()).state, 'disconnected');
-  // 只剩手动连接时登记过的发起权租约（已释放，leaseUntil 为 0），grant 记录已清空。
-  assert.deepEqual([...credentials.records.values()].map((record) => record.kind), ['authorize-lease']);
+  // 只剩手动连接时登记过的发起权租约（已释放，leaseUntil 为 0），授权记录已清空。
+  const remaining = [...credentials.records.entries()];
+  assert.equal(remaining.length, 1);
+  assert.match(remaining[0][0], /-authorize$/);
+  assert.deepEqual(remaining[0][1], { kind: 'grant', payload: { v: 1, leaseUntil: 0 } });
   assert.equal(credentials.values.size, 0);
 });
 
@@ -139,7 +150,7 @@ test('旧断开流程不会删除并发完成的新共享授权', async (t) => {
   await disconnecting;
 
   await waitFor(async () => (await second.status()).state === 'connected');
-  const record = [...credentials.records.values()].find((entry) => entry.kind === 'grant').payload;
+  const record = grantEntry(credentials)[1].payload;
   assert.equal(record.disconnected, undefined);
   assert.equal(record.refreshToken, 'refresh-2');
   assert.equal((await second.status()).state, 'connected');
@@ -182,7 +193,7 @@ test('同一 profile 共享授权与轮换，跨 profile 和自定义端点隔�
   assert.ok(active().every(({ spec }) => spec.headers.Authorization === firstHeader));
 
   const registrationsBeforeRepeat = manager.calls.length;
-  const grantKey = [...credentials.records.entries()].find(([, record]) => record.kind === 'grant')[0];
+  const grantKey = grantEntry(credentials)[0];
   await credentials.modifyRecord(grantKey, (record) => record);
   await waitFor(() => active().length === 3);
   assert.equal(manager.calls.length, registrationsBeforeRepeat);
@@ -206,7 +217,7 @@ test('同一 profile 共享授权与轮换，跨 profile 和自定义端点隔�
   assert.equal(credentials.values.size, 0);
   assert.deepEqual(auth.state.revocations.map(({ token }) => token), ['refresh-2', 'refresh-3']);
   // grant 的墓碑记录之外，还留着手动/自动连接登记过的发起权租约。
-  const tombstone = [...credentials.records.values()].find((entry) => entry.kind === 'grant').payload;
+  const tombstone = grantEntry(credentials)[1].payload;
   assert.equal(tombstone.disconnected, true);
   assert.equal(tombstone.refreshToken, undefined);
   assert.equal(tombstone.tokenRef, undefined);
@@ -308,8 +319,8 @@ test('自动授权取消后释放发起权，其他插件可以再次发起', as
   const first = loadPlugin(credentials, manager, 'web', { autoConnect: true, serverName: 'first' });
   await waitFor(async () => (await first.status()).state === 'pending');
   first.dispose();
-  await waitFor(() => [...credentials.records.values()]
-    .some((record) => record.kind === 'authorize-lease' && record.payload.leaseUntil === 0));
+  await waitFor(() => [...credentials.records.entries()]
+    .some(([key, record]) => key.endsWith('-authorize') && record.payload.leaseUntil === 0));
 
   const second = loadPlugin(credentials, manager, 'web', { autoConnect: true, serverName: 'second' });
   t.after(second.dispose);
@@ -373,5 +384,22 @@ test('发起权被占用时手动连接仍可发起，便于用户自行恢复',
   assert.equal(started.error, undefined);
   await approve(started);
   await expectState([plugin], 'connected');
+});
+
+test('发起权租约只用 credentials 支持的记录类型', async () => {
+  const credentials = createFakeCredentials();
+  const vault = createPluginVault(credentials, resolveConfig({}), 'web');
+
+  assert.equal(await vault.claimAuthorization('owner', 60000), true);
+  const [[key, record]] = [...credentials.records.entries()];
+  assert.match(key, /-authorize$/);
+  // credentials-local 只认识 api-key 和 grant；其他 kind 会让整个 DSH 启动失败。
+  assert.equal(record.kind, 'grant');
+  assert.equal(record.payload.owner, 'owner');
+
+  assert.equal(await vault.claimAuthorization('other', 60000), false, '未过期的租约不能被抢占');
+  await vault.releaseAuthorization('owner');
+  assert.deepEqual(credentials.records.get(key), { kind: 'grant', payload: { v: 1, leaseUntil: 0 } });
+  assert.equal(await vault.claimAuthorization('other', 60000), true, '释放后其他插件可以发起');
 });
 
