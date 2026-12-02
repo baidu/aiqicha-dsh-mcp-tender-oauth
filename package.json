@@ -1,7 +1,12 @@
 {
   "name": "aiqicha-dsh-mcp-tender-oauth",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "DeepSeek Harness plugin: connect the Aiqicha tender and bidding MCP service through OAuth (PKCE + dynamic client registration).",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/baidu/aiqicha-dsh-mcp-tender-oauth.git"
+  },
+  "homepage": "https://agent.aiqicha.com/apimart/guide",
   "license": "Apache-2.0",
   "type": "module",
   "main": "lib/index.js",

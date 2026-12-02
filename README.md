@@ -48,40 +48,68 @@ Every option has a default, so you normally do not need to change anything. Over
 
 ## Usage
 
-The plugin is not published to npm yet, so it is loaded from a local directory.
+The package is published to npm as `aiqicha-dsh-mcp-tender-oauth`. Install it into a DSH profile; a global `npm install -g` is not picked up by DSH.
 
-1. Clone this repository. **No dependency installation is required.**
+### Install from npm (recommended)
 
-   The runtime code statically imports only `node:` built-ins; `@deepseek-ai/schemastery` is an **optional** dependency used for configuration validation and the settings form. Without any `node_modules` the plugin still loads and registers its tools, and configuration falls back to the built-in defaults (`autoConnect`, `openBrowser`, `issuer`, … can still be overridden in a profile patch).
+```bash
+dsh plugin --profile web add aiqicha-dsh-mcp-tender-oauth
+```
 
-   Install it only when you want the settings form and typed validation:
+Restart DSH afterwards. For the desktop client, fully quit it first and use the desktop profile:
 
-   ```bash
-   cd aiqicha-dsh-mcp-tender-oauth
-   npm install
-   ```
+```bash
+dsh plugin --profile desktop add aiqicha-dsh-mcp-tender-oauth
+```
 
-2. Load the plugin in one of two ways:
+The package declares `dsh.bundle`, so the CLI registers it in `dsh.profile.bundles` of `~/.dsh/profiles/<profile>/package.json`. If it does not show up there, add `"aiqicha-dsh-mcp-tender-oauth"` to that array yourself and restart.
 
-   - Desktop client: on the Plugins page click "Add plugin" and choose this repository directory.
-   - Command line: write a patch file whose `name` is the absolute path of `lib/index.js`, and pass it with `--patch` when starting DSH.
+### Install from GitHub
 
-     ```yaml
-     # my.patch.yml
-     - insert:
-         - id: aiqicha-tender
-           name: /absolute/path/to/aiqicha-dsh-mcp-tender-oauth/lib/index.js
-     ```
+```bash
+dsh plugin --profile web add github:baidu/aiqicha-dsh-mcp-tender-oauth
+```
 
-     ```bash
-     dsh web --patch ./my.patch.yml
-     ```
+### Install from a local checkout
 
-   After switching between a local directory and a package installation, fully quit and restart DSH: it may still resolve the old path. Do not keep both a `link:` installation and a package installation.
+Clone the repository. **No dependency installation is required**: the runtime code statically imports only `node:` built-ins, and `@deepseek-ai/schemastery` is an **optional** dependency used for configuration validation and the settings form. Without any `node_modules` the plugin still loads and registers its tools, and configuration falls back to the built-in defaults (`autoConnect`, `openBrowser`, `issuer`, … can still be overridden in a profile patch).
 
-3. Verify: on activation the plugin opens the authorization page automatically and the state is `pending`. Ask the model to call `aiqicha_tender_status`; the state becomes `connected` after authorization. If the page did not open, call `aiqicha_tender_connect` to get the authorization URL.
+```bash
+git clone https://github.com/baidu/aiqicha-dsh-mcp-tender-oauth.git
+dsh plugin --profile web add "link:$(pwd)/aiqicha-dsh-mcp-tender-oauth"
+```
 
-Installation through npm will be documented after the package is published.
+On Windows PowerShell, use `"file:$((Get-Location).Path)"` instead of the `link:` form. In the desktop client you can also click "Add plugin" on the Plugins page and choose the repository directory.
+
+Without the CLI, write a patch file whose `name` is the absolute path of `lib/index.js`, and pass it with `--patch` when starting DSH:
+
+```yaml
+# my.patch.yml
+- insert:
+    - id: aiqicha-tender
+      name: /absolute/path/to/aiqicha-dsh-mcp-tender-oauth/lib/index.js
+```
+
+```bash
+dsh web --patch ./my.patch.yml
+```
+
+Run `npm install` inside the checkout only when you want the settings form and typed validation.
+
+After switching between a local directory and a package installation, fully quit and restart DSH: it may still resolve the old path. Do not keep both a `link:` installation and a package installation.
+
+### Verify
+
+On activation the plugin opens the authorization page automatically and the state is `pending`. Ask the model to call `aiqicha_tender_status`; the state becomes `connected` after authorization. If the page did not open, call `aiqicha_tender_connect` to get the authorization URL.
+
+### Upgrade and uninstall
+
+```bash
+dsh plugin --profile web update aiqicha-dsh-mcp-tender-oauth
+dsh plugin --profile web remove aiqicha-dsh-mcp-tender-oauth
+```
+
+After removing a package that was registered in `dsh.profile.bundles`, also drop it from that array.
 
 ## Security
 

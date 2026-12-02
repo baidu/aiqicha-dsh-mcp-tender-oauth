@@ -48,40 +48,68 @@ DeepSeek Harness（DSH）插件：通过 OAuth 授权登录，把「爱企查·�
 
 ## 使用
 
-插件还没有发布到 npm，目前从本地目录加载。
+插件已发布到 npm：`aiqicha-dsh-mcp-tender-oauth`。请装进 DSH 的 profile；用 `npm install -g` 全局安装不会被 DSH 加载。
 
-1. 克隆本仓库即可，**不需要安装依赖**。
+### 从 npm 安装（推荐）
 
-   插件的运行时代码只静态导入 `node:` 内置模块；`@deepseek-ai/schemastery` 是**可选**依赖，只用于配置校验与设置页描述。没有 `node_modules` 时插件照常加载、工具照常注册，配置退回内置默认值（`autoConnect`、`openBrowser`、`issuer` 等仍可在 profile patch 里覆盖）。
+```bash
+dsh plugin --profile web add aiqicha-dsh-mcp-tender-oauth
+```
 
-   想让设置页显示配置表单并做类型校验时再装：
+装完重启 DSH。桌面客户端要先完全退出，并装进 desktop profile：
 
-   ```bash
-   cd aiqicha-dsh-mcp-tender-oauth
-   npm install
-   ```
+```bash
+dsh plugin --profile desktop add aiqicha-dsh-mcp-tender-oauth
+```
 
-2. 加载插件，二选一：
+插件声明了 `dsh.bundle`，CLI 会把它登记到 `~/.dsh/profiles/<profile>/package.json` 的 `dsh.profile.bundles` 里；如果没有出现，手动把 `"aiqicha-dsh-mcp-tender-oauth"` 加进该数组再重启。
 
-   - 桌面客户端：在插件页点「添加插件」，选择本仓库目录。
-   - 命令行：写一个 patch 文件，`name` 用 `lib/index.js` 的绝对路径，启动 DSH 时用 `--patch` 引入。
+### 从 GitHub 安装
 
-     ```yaml
-     # my.patch.yml
-     - insert:
-         - id: aiqicha-tender
-           name: /绝对路径/aiqicha-dsh-mcp-tender-oauth/lib/index.js
-     ```
+```bash
+dsh plugin --profile web add github:baidu/aiqicha-dsh-mcp-tender-oauth
+```
 
-     ```bash
-     dsh web --patch ./my.patch.yml
-     ```
+### 从本地源码安装
 
-   在本地目录和包安装两种形态之间切换后，要完全退出 DSH 再启动，否则可能仍按旧路径解析；不要同时保留本地 link 和包安装两种形态。
+克隆本仓库即可，**不需要安装依赖**：插件的运行时代码只静态导入 `node:` 内置模块，`@deepseek-ai/schemastery` 是**可选**依赖，只用于配置校验与设置页描述。没有 `node_modules` 时插件照常加载、工具照常注册，配置退回内置默认值（`autoConnect`、`openBrowser`、`issuer` 等仍可在 profile patch 里覆盖）。
 
-3. 验证：插件激活时会自动打开授权页，状态为 `pending`。让模型调用 `aiqicha_tender_status` 可以查看状态，授权完成后变为 `connected`；如果没有自动打开，调用 `aiqicha_tender_connect` 获取授权地址。
+```bash
+git clone https://github.com/baidu/aiqicha-dsh-mcp-tender-oauth.git
+dsh plugin --profile web add "link:$(pwd)/aiqicha-dsh-mcp-tender-oauth"
+```
 
-通过 npm 安装的方式待包发布后补充。
+Windows PowerShell 用 `"file:$((Get-Location).Path)"` 代替 `link:` 形式。桌面客户端也可以在插件页点「添加插件」，选择本仓库目录。
+
+不用 CLI 时，写一个 patch 文件，`name` 用 `lib/index.js` 的绝对路径，启动 DSH 时用 `--patch` 引入：
+
+```yaml
+# my.patch.yml
+- insert:
+    - id: aiqicha-tender
+      name: /绝对路径/aiqicha-dsh-mcp-tender-oauth/lib/index.js
+```
+
+```bash
+dsh web --patch ./my.patch.yml
+```
+
+想让设置页显示配置表单并做类型校验时，再在仓库目录里执行 `npm install`。
+
+在本地目录和包安装两种形态之间切换后，要完全退出 DSH 再启动，否则可能仍按旧路径解析；不要同时保留本地 link 和包安装两种形态。
+
+### 验证
+
+插件激活时会自动打开授权页，状态为 `pending`。让模型调用 `aiqicha_tender_status` 可以查看状态，授权完成后变为 `connected`；如果没有自动打开，调用 `aiqicha_tender_connect` 获取授权地址。
+
+### 升级与卸载
+
+```bash
+dsh plugin --profile web update aiqicha-dsh-mcp-tender-oauth
+dsh plugin --profile web remove aiqicha-dsh-mcp-tender-oauth
+```
+
+卸载登记在 `dsh.profile.bundles` 里的包之后，也要把它从该数组里删掉。
 
 ## 安全
 
