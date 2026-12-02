@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { apply, name, inject, Config } from '../lib/index.js';
+import { apply, name, inject } from '../lib/index.js';
+import { resolveConfig } from '../lib/config.js';
 import { TOOL_NAMES } from '../lib/constants.js';
 import { createFakeCredentials, createFakeMcp, startMockAuthServer, waitFor } from './helpers.js';
 
@@ -24,7 +25,7 @@ test('插件声明与工具注册', async () => {
   assert.equal(name, 'aiqicha-dsh-mcp-tender-oauth');
   assert.deepEqual(inject, ['tools', 'credentials', 'mcpManager']);
   const ctx = fakeCtx();
-  apply(ctx, Config({ openBrowser: false }));
+  apply(ctx, resolveConfig({ openBrowser: false, autoConnect: false }));
   assert.deepEqual([...ctx.registered.keys()].sort(), Object.values(TOOL_NAMES).sort());
   ctx.effects.forEach((dispose) => dispose());
 });
@@ -32,8 +33,8 @@ test('插件声明与工具注册', async () => {
 test('通过工具完成连接、查询状态和断开', async () => {
   const mock = await startMockAuthServer();
   const ctx = fakeCtx();
-  apply(ctx, Config({ issuer: mock.base, openBrowser: false }));
   try {
+    apply(ctx, resolveConfig({ issuer: mock.base, openBrowser: false, autoConnect: false }));
     const status = ctx.registered.get(TOOL_NAMES.status);
     assert.equal((await status.execute({}, {})).state, 'disconnected');
 
@@ -63,8 +64,8 @@ test('通过工具完成连接、查询状态和断开', async () => {
 test('插件卸载时注销 MCP 服务但保留授权记录', async () => {
   const mock = await startMockAuthServer();
   const ctx = fakeCtx();
-  apply(ctx, Config({ issuer: mock.base, openBrowser: false }));
   try {
+    apply(ctx, resolveConfig({ issuer: mock.base, openBrowser: false, autoConnect: false }));
     const started = await ctx.registered.get(TOOL_NAMES.connect).execute({}, {});
     const url = new URL(started.authorizeUrl);
     const callback = new URL(url.searchParams.get('redirect_uri'));

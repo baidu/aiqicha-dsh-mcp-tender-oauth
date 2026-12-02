@@ -8,12 +8,12 @@ DeepSeek Harness（DSH）插件：通过 OAuth 授权登录，把「爱企查·�
 
 插件使用 OAuth 2.0 授权码模式，PKCE 只用 S256，客户端通过动态注册（RFC 7591）获得 `client_id`，不需要事先申请密钥。
 
-1. 在 DSH 里让模型调用 `aiqicha_tender_connect`，工具返回一个授权地址。
+1. 插件激活时若还没有有效授权，会自动发起授权并打开浏览器；也可以让模型调用 `aiqicha_tender_connect`，工具返回授权地址。
 2. 在浏览器打开该地址，登录爱企查账号并同意授权。浏览器会跳回本机 `127.0.0.1` 的回调端口。
 3. 插件换取令牌，把爱企查 MCP 服务注册到 DSH 的 MCP 管理器，之后模型即可使用其中的工具。
 4. 访问令牌到期前，插件自动用刷新令牌更换。
 
-在同一个 DSH profile 里，采用默认接入配置的企业工商、法律专家和招投标共用一次爱企查授权。任意一个插件授权后，其余已启用的插件自动连接。强制重新授权会更新共享账号，断开连接会同时清除共享授权。首次升级到共享授权版本时，需要在当前 profile 重新授权一次。自定义接入继续单独授权。
+在同一个 DSH profile 里，采用默认接入配置的企业工商、法律专家和招投标共用一次爱企查授权。任意一个插件授权后，其余已启用的插件自动连接。同时启用多个插件时只会发起一次授权。强制重新授权会更新共享账号，断开连接会同时清除共享授权。首次升级到共享授权版本时，需要在当前 profile 重新授权一次。自定义接入继续单独授权。
 
 令牌只保存在 DSH 的凭据提供方里，不写入日志、工具返回值或本仓库。
 
@@ -41,6 +41,7 @@ DeepSeek Harness（DSH）插件：通过 OAuth 授权登录，把「爱企查·�
 | `tokenRef` | `AIQICHA_TENDER_MCP_ACCESS_TOKEN` | 独立授权的访问令牌凭据引用前缀 |
 | `callbackPort` | `0` | 本机回调端口。0 优先沿用上次端口，否则随机。非零使用独立授权 |
 | `openBrowser` | `true` | 发起授权时是否尝试自动打开浏览器 |
+| `autoConnect` | `true` | 插件激活时若尚未连接，自动发起授权并打开浏览器；设为 `false` 关闭 |
 | `authTimeoutMs` | `300000` | 等待用户授权的最长时间 |
 | `refreshSkewSec` | `120` | 令牌到期前多少秒开始刷新 |
 | `requestTimeoutMs` | `15000` | 单次网络请求超时 |
@@ -49,14 +50,16 @@ DeepSeek Harness（DSH）插件：通过 OAuth 授权登录，把「爱企查·�
 
 插件还没有发布到 npm，目前从本地目录加载。
 
-1. 克隆本仓库，在仓库目录安装依赖（需要联网）：
+1. 克隆本仓库即可，**不需要安装依赖**。
+
+   插件的运行时代码只静态导入 `node:` 内置模块；`@deepseek-ai/schemastery` 是**可选**依赖，只用于配置校验与设置页描述。没有 `node_modules` 时插件照常加载、工具照常注册，配置退回内置默认值（`autoConnect`、`openBrowser`、`issuer` 等仍可在 profile patch 里覆盖）。
+
+   想让设置页显示配置表单并做类型校验时再装：
 
    ```bash
    cd aiqicha-dsh-mcp-tender-oauth
    npm install
    ```
-
-   不装依赖时，DSH 会因找不到 `@deepseek-ai/schemastery` 报 `ERR_MODULE_NOT_FOUND`，插件启用失败。
 
 2. 加载插件，二选一：
 
@@ -74,7 +77,9 @@ DeepSeek Harness（DSH）插件：通过 OAuth 授权登录，把「爱企查·�
      dsh web --patch ./my.patch.yml
      ```
 
-3. 验证：让模型调用 `aiqicha_tender_status`，返回 `disconnected` 说明插件已加载、工具已注册；再调用 `aiqicha_tender_connect` 开始授权。
+   在本地目录和包安装两种形态之间切换后，要完全退出 DSH 再启动，否则可能仍按旧路径解析；不要同时保留本地 link 和包安装两种形态。
+
+3. 验证：插件激活时会自动打开授权页，状态为 `pending`。让模型调用 `aiqicha_tender_status` 可以查看状态，授权完成后变为 `connected`；如果没有自动打开，调用 `aiqicha_tender_connect` 获取授权地址。
 
 通过 npm 安装的方式待包发布后补充。
 

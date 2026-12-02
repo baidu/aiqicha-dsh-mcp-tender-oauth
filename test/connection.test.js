@@ -1,14 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { Config } from '../lib/config.js';
+import { resolveConfig } from '../lib/config.js';
 import { createConnection } from '../lib/connection.js';
 import { createPluginVault } from '../lib/vault.js';
 import { startMockAuthServer, createFakeCredentials, createFakeMcp, waitFor } from './helpers.js';
 
 async function setup(overrides = {}) {
   const mock = await startMockAuthServer(overrides.server);
-  const config = Config({ issuer: mock.base, openBrowser: false, authTimeoutMs: 10000, requestTimeoutMs: 3000, ...overrides.config });
+  let config;
+  try {
+    config = resolveConfig({ issuer: mock.base, openBrowser: false, authTimeoutMs: 10000, requestTimeoutMs: 3000, ...overrides.config });
+  } catch (error) {
+    // 配置报错时先关掉 mock 服务，否则测试进程会挂住而不是直接失败。
+    mock.close();
+    throw error;
+  }
   const credentials = createFakeCredentials();
   const mcp = createFakeMcp();
   const logs = [];
@@ -116,6 +123,7 @@ test('重启后：访问令牌过期则用刷新令牌换新，并轮换刷新�
     assert.equal(request.client_id, 'client-9');
     assert.equal(env.accessToken(), 'access-1');
     assert.equal((await env.vault.readGrant()).refreshToken, 'refresh-1');
+    assert.equal((await env.vault.readGrant()).tokenRef, 'TEST_OLD', '升级后沿用已有授权的引用');
     assert.equal(env.mcp.calls.length, 1);
   } finally {
     env.done();
@@ -407,6 +415,148 @@ test('刷新请求完成前断开不会发布迟到访问令牌', async () => {
   } finally {
     env.done();
   }
+});
+
+test('连续刷新沿用授权引用，不重新注册 MCP，并清理历史退休引用', async (t) => {
+  const env = await setup();
+  t.after(env.done);
+  await approve((await env.connection.begin()).pending.authorizeUrl);
+  await waitFor(() => env.connection.status().state === 'connected');
+  const { tokenRef } = await env.vault.readGrant();
+  const header = env.mcp.calls[0].spec.headers.Authorization;
+  await env.vault.publishAccessToken('obsolete', 'TEST_RETIRED');
+  await env.vault.updateGrant((grant) => ({ ...grant, retiredRefs: ['TEST_RETIRED'] }));
+
+  for (const rotation of [2, 3]) {
+    await env.vault.updateGrant((grant) => ({ ...grant, expiresAt: 0 }));
+    await env.connection.restore();
+    const grant = await env.vault.readGrant();
+    assert.equal(grant.tokenRef, tokenRef);
+    assert.equal(grant.accessToken, `access-${rotation}`);
+    assert.equal(grant.refreshToken, `refresh-${rotation}`);
+    assert.equal(grant.retiredRefs, undefined);
+    assert.deepEqual([...env.credentials.values.entries()], [[tokenRef, `access-${rotation}`]]);
+    assert.equal(env.mcp.calls.length, 1);
+    assert.equal(env.mcp.calls[0].active, true);
+    assert.equal(env.mcp.calls[0].spec.headers.Authorization, header);
+  }
+  assert.equal(env.mock.state.tokenRequests.filter((request) => request.grant_type === 'refresh_token').length, 2);
+});
+
+for (const disposeDuringPublish of [false, true]) {
+  test(`迟到的旧令牌发布修正为同一引用的最新值${disposeDuringPublish ? '，卸载后也完成修正' : ''}`, async (t) => {
+    const env = await setup();
+    const second = env.create();
+    t.after(env.done);
+    t.after(second.dispose);
+    await approve((await env.connection.begin()).pending.authorizeUrl);
+    await waitFor(() => env.connection.status().state === 'connected');
+    const { tokenRef } = await env.vault.readGrant();
+    await env.credentials.unset(tokenRef);
+    const set = env.credentials.set;
+    let release;
+    const blocked = new Promise((resolve) => { release = resolve; });
+    let publishing = false;
+    env.credentials.set = async (ref, value) => {
+      if (value === 'access-1') {
+        publishing = true;
+        await blocked;
+      }
+      return set(ref, value);
+    };
+
+    const restoring = second.restore();
+    try {
+      await waitFor(() => publishing);
+      await env.vault.updateGrant((grant) => ({ ...grant, expiresAt: 0 }));
+      await env.connection.restore();
+      assert.equal((await env.vault.readGrant()).tokenRef, tokenRef);
+      assert.equal(await env.vault.readAccessToken(tokenRef), 'access-2');
+      if (disposeDuringPublish) {
+        second.dispose();
+      }
+    } finally {
+      release();
+      await restoring;
+    }
+    assert.deepEqual([...env.credentials.values.entries()], [[tokenRef, 'access-2']]);
+    assert.equal((await env.vault.readGrant()).refreshToken, 'refresh-2');
+    assert.equal(env.mcp.calls.filter((entry) => entry.active).length, disposeDuringPublish ? 1 : 2);
+  });
+}
+
+test('卸载后迟到写入的补写失败，活跃实例接手恢复并清除待发布标记', async (t) => {
+  const env = await setup();
+  const second = env.create();
+  t.after(env.done);
+  t.after(second.dispose);
+  await approve((await env.connection.begin()).pending.authorizeUrl);
+  await waitFor(() => env.connection.status().state === 'connected');
+  const { tokenRef } = await env.vault.readGrant();
+  await env.credentials.unset(tokenRef);
+  const set = env.credentials.set;
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  let publishing = false;
+  let failRepair = false;
+  env.credentials.set = async (ref, value) => {
+    if (value === 'access-1') {
+      publishing = true;
+      await blocked;
+    }
+    if (failRepair && value === 'access-2') {
+      failRepair = false;
+      throw new Error('test repair failure');
+    }
+    return set(ref, value);
+  };
+  let handedOff = false;
+  t.after(env.credentials.onRecordUpdated((key) => {
+    if (key === env.vault.key && env.credentials.records.get(key).payload.publicationPending) {
+      handedOff = true;
+      void env.connection.restore();
+    }
+  }));
+
+  const restoring = second.restore();
+  try {
+    await waitFor(() => publishing);
+    await env.vault.updateGrant((grant) => ({ ...grant, expiresAt: 0 }));
+    await env.connection.restore();
+    second.dispose();
+    failRepair = true;
+  } finally {
+    release();
+    await restoring;
+  }
+  await waitFor(async () => handedOff && await env.vault.readAccessToken(tokenRef) === 'access-2'
+    && (await env.vault.readGrant()).publicationPending === undefined);
+  assert.equal((await env.vault.readGrant()).tokenRef, tokenRef);
+  assert.equal(env.mcp.calls.filter((entry) => entry.active).length, 1);
+  assert.ok(env.logs.some((text) => text.includes('引用修正未完成')));
+});
+
+test('刷新后凭据发布失败可重试，保留已轮换令牌且不重复刷新', async (t) => {
+  const env = await setup();
+  t.after(env.done);
+  await approve((await env.connection.begin()).pending.authorizeUrl);
+  await waitFor(() => env.connection.status().state === 'connected');
+  const { tokenRef } = await env.vault.readGrant();
+  const set = env.credentials.set;
+  env.credentials.set = async () => { throw new Error('test publish failure'); };
+  await env.vault.updateGrant((grant) => ({ ...grant, expiresAt: 0 }));
+  await env.connection.restore();
+  assert.equal((await env.vault.readGrant()).accessToken, 'access-2');
+  assert.equal((await env.vault.readGrant()).refreshToken, 'refresh-2');
+  assert.equal(await env.vault.readAccessToken(tokenRef), 'access-1');
+  assert.ok(env.connection.status().lastError);
+
+  env.credentials.set = set;
+  await env.connection.restore();
+  assert.equal(await env.vault.readAccessToken(tokenRef), 'access-2');
+  assert.equal(env.mock.state.tokenRequests.length, 2);
+  assert.equal(env.mcp.calls.length, 1);
+  assert.equal(env.connection.status().lastError, undefined);
 });
 
 test('日志和错误里不出现令牌、授权码、校验串', async () => {

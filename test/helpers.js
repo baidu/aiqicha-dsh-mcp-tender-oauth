@@ -89,6 +89,12 @@ export function createFakeCredentials() {
   let operations = Promise.resolve();
   const listeners = new Set();
   const notify = (key) => listeners.forEach((listener) => listener(key));
+  // 与 credentials-local 一致，引用与记录写入共用队列，嵌套写入会死锁。
+  const enqueue = (operation) => {
+    const write = operations.then(operation);
+    operations = write.catch(() => {});
+    return write;
+  };
   return {
     records,
     values,
@@ -100,16 +106,16 @@ export function createFakeCredentials() {
       return values.has(ref) ? { value: values.get(ref), source: 'test' } : undefined;
     },
     async set(ref, value) {
-      values.set(ref, value);
+      await enqueue(() => values.set(ref, value));
     },
     async unset(ref) {
-      values.delete(ref);
+      await enqueue(() => values.delete(ref));
     },
     async readRecord(key) {
       return records.get(key);
     },
     modifyRecord(key, mutate) {
-      const write = operations.then(async () => {
+      return enqueue(async () => {
         const next = await mutate(records.get(key));
         if (next !== undefined) {
           // credentials-local 先严格校验，再把记录序列化到磁盘。
@@ -119,8 +125,6 @@ export function createFakeCredentials() {
         }
         return records.get(key);
       });
-      operations = write.catch(() => {});
-      return write;
     },
     async deleteRecord(key) {
       if (records.delete(key)) {

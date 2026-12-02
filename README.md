@@ -8,12 +8,12 @@ Once connected, the model can search tender, award, procurement-intention and pl
 
 The plugin uses the OAuth 2.0 authorization code flow with PKCE (S256 only). The client obtains its `client_id` through dynamic client registration (RFC 7591), so no secret has to be applied for in advance.
 
-1. In DSH, have the model call `aiqicha_tender_connect`. The tool returns an authorization URL.
+1. When the plugin activates without a valid authorization, it starts authorization and opens the browser automatically. You can also have the model call `aiqicha_tender_connect`, which returns an authorization URL.
 2. Open the URL in a browser, sign in to your Aiqicha account and approve access. The browser is redirected back to a callback port on `127.0.0.1`.
 3. The plugin exchanges the code for tokens and registers the Aiqicha MCP service with the DSH MCP manager. The model can then use its tools.
 4. Before the access token expires, the plugin replaces it with the refresh token automatically.
 
-The business, legal, and tender plugins share one Aiqicha authorization within a DSH profile when using their default connection settings. Authorize from any plugin and the other enabled plugins connect automatically. Forced authorization updates the shared account. Disconnecting clears the shared authorization. After upgrading, authorize once in the current profile. Custom connections continue to require separate authorization.
+The business, legal, and tender plugins share one Aiqicha authorization within a DSH profile when using their default connection settings. Authorize from any plugin and the other enabled plugins connect automatically. Only one authorization is started when several plugins activate at the same time. Forced authorization updates the shared account. Disconnecting clears the shared authorization. After upgrading, authorize once in the current profile. Custom connections continue to require separate authorization.
 
 Tokens are stored only in the DSH credential provider. They never appear in logs, tool results or this repository.
 
@@ -41,6 +41,7 @@ Every option has a default, so you normally do not need to change anything. Over
 | `tokenRef` | `AIQICHA_TENDER_MCP_ACCESS_TOKEN` | Access token reference prefix in standalone mode |
 | `callbackPort` | `0` | Local callback port. `0` prefers the previous port and falls back to a random port. A nonzero value uses standalone authorization |
 | `openBrowser` | `true` | Whether to try to open the browser when authorization starts |
+| `autoConnect` | `true` | Start authorization and open the browser automatically when the plugin activates without a valid grant; set to `false` to disable |
 | `authTimeoutMs` | `300000` | Maximum time to wait for the user to authorize |
 | `refreshSkewSec` | `120` | How many seconds before expiry the token is refreshed |
 | `requestTimeoutMs` | `15000` | Timeout of a single network request |
@@ -49,14 +50,16 @@ Every option has a default, so you normally do not need to change anything. Over
 
 The plugin is not published to npm yet, so it is loaded from a local directory.
 
-1. Clone this repository and install its dependencies (network access required):
+1. Clone this repository. **No dependency installation is required.**
+
+   The runtime code statically imports only `node:` built-ins; `@deepseek-ai/schemastery` is an **optional** dependency used for configuration validation and the settings form. Without any `node_modules` the plugin still loads and registers its tools, and configuration falls back to the built-in defaults (`autoConnect`, `openBrowser`, `issuer`, … can still be overridden in a profile patch).
+
+   Install it only when you want the settings form and typed validation:
 
    ```bash
    cd aiqicha-dsh-mcp-tender-oauth
    npm install
    ```
-
-   Without the dependencies DSH cannot find `@deepseek-ai/schemastery`, fails with `ERR_MODULE_NOT_FOUND`, and the plugin is not enabled.
 
 2. Load the plugin in one of two ways:
 
@@ -74,7 +77,9 @@ The plugin is not published to npm yet, so it is loaded from a local directory.
      dsh web --patch ./my.patch.yml
      ```
 
-3. Verify: ask the model to call `aiqicha_tender_status`. `disconnected` means the plugin is loaded and its tools are registered. Then call `aiqicha_tender_connect` to start authorization.
+   After switching between a local directory and a package installation, fully quit and restart DSH: it may still resolve the old path. Do not keep both a `link:` installation and a package installation.
+
+3. Verify: on activation the plugin opens the authorization page automatically and the state is `pending`. Ask the model to call `aiqicha_tender_status`; the state becomes `connected` after authorization. If the page did not open, call `aiqicha_tender_connect` to get the authorization URL.
 
 Installation through npm will be documented after the package is published.
 

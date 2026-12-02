@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { apply, Config } from '../lib/index.js';
+import { apply } from '../lib/index.js';
+import { resolveConfig } from '../lib/config.js';
 import { DEFAULTS, TOOL_NAMES } from '../lib/constants.js';
 import { createPluginVault, isSharedConfig } from '../lib/vault.js';
 import { createFakeCredentials, createFakeMcp, startMockAuthServer, waitFor } from './helpers.js';
@@ -8,9 +9,11 @@ import { createFakeCredentials, createFakeMcp, startMockAuthServer, waitFor } fr
 function loadPlugin(credentials, mcpManager, profileName, overrides = {}) {
   const tools = new Map();
   const dispose = [];
+  const logs = [];
   apply({
     credentials,
     mcpManager,
+    logger: { info: (text) => logs.push(text), warn: (text) => logs.push(text) },
     get: (name, strict) => {
       assert.equal(name, 'profileContext');
       assert.equal(strict, false);
@@ -22,8 +25,9 @@ function loadPlugin(credentials, mcpManager, profileName, overrides = {}) {
       dispose.push(credentials.onRecordUpdated(listener));
     },
     effect: (setup) => dispose.push(setup()),
-  }, Config({ openBrowser: false, ...overrides }));
+  }, resolveConfig({ openBrowser: false, autoConnect: false, ...overrides }));
   return {
+    logs,
     connect: (args = {}) => tools.get(TOOL_NAMES.connect).execute(args),
     status: () => tools.get(TOOL_NAMES.status).execute({}),
     disconnect: () => tools.get(TOOL_NAMES.disconnect).execute({}),
@@ -46,12 +50,12 @@ async function expectState(plugins, expected) {
 }
 
 test('服务名不影响共享授权，显式回调端口隔离授权', () => {
-  assert.equal(isSharedConfig(Config({ serverName: 'custom' }), 'web'), true);
-  assert.equal(isSharedConfig(Config({ callbackPort: 51020 }), 'web'), false);
+  assert.equal(isSharedConfig(resolveConfig({ serverName: 'custom' }), 'web'), true);
+  assert.equal(isSharedConfig(resolveConfig({ callbackPort: 51020 }), 'web'), false);
 });
 
 test('凭据写入省略可选字段，拒绝非法值并保留不更新语义', async () => {
-  const vault = createPluginVault(createFakeCredentials(), Config({}), 'desktop');
+  const vault = createPluginVault(createFakeCredentials(), resolveConfig({}), 'desktop');
   const cleanup = { references: [], revocations: [], owner: undefined };
   await vault.saveGrant({ revision: 'initial', cleanup });
   assert.deepEqual((await vault.readGrant()).cleanup, { references: [], revocations: [] });
@@ -64,19 +68,19 @@ test('凭据写入省略可选字段，拒绝非法值并保留不更新语义',
 
 test('独立授权记录按授权配置与 profile 分开', async () => {
   const credentials = createFakeCredentials();
-  const original = Config({ callbackPort: 51020 });
+  const original = resolveConfig({ callbackPort: 51020 });
   const first = createPluginVault(credentials, original, 'web');
   await first.saveGrant({ issuer: original.issuer, refreshToken: 'first' });
   for (const [config, profile] of [
-    [Config({ ...original, resource: 'https://example.test/mcp' }), 'web'],
-    [Config({ ...original, callbackPort: 51021 }), 'web'],
+    [resolveConfig({ ...original, resource: 'https://example.test/mcp' }), 'web'],
+    [resolveConfig({ ...original, callbackPort: 51021 }), 'web'],
     [original, 'desktop'],
   ]) {
     const other = createPluginVault(credentials, config, profile);
     assert.notEqual(other.key, first.key);
     assert.equal(await other.readGrant(), undefined);
   }
-  const renamed = createPluginVault(credentials, Config({ ...original, serverName: 'other' }), 'web');
+  const renamed = createPluginVault(credentials, resolveConfig({ ...original, serverName: 'other' }), 'web');
   assert.equal((await renamed.readGrant()).refreshToken, 'first');
 });
 
@@ -103,7 +107,8 @@ test('断开期间完成的共享授权不会写回或注册 MCP', async (t) => 
   assert.equal(disconnected.revoked, true);
   assert.equal(manager.calls.length, 0);
   assert.equal((await plugin.status()).state, 'disconnected');
-  assert.equal(credentials.records.size, 0);
+  // 只剩手动连接时登记过的发起权租约（已释放，leaseUntil 为 0），grant 记录已清空。
+  assert.deepEqual([...credentials.records.values()].map((record) => record.kind), ['authorize-lease']);
   assert.equal(credentials.values.size, 0);
 });
 
@@ -134,7 +139,7 @@ test('旧断开流程不会删除并发完成的新共享授权', async (t) => {
   await disconnecting;
 
   await waitFor(async () => (await second.status()).state === 'connected');
-  const record = [...credentials.records.values()][0].payload;
+  const record = [...credentials.records.values()].find((entry) => entry.kind === 'grant').payload;
   assert.equal(record.disconnected, undefined);
   assert.equal(record.refreshToken, 'refresh-2');
   assert.equal((await second.status()).state, 'connected');
@@ -177,28 +182,196 @@ test('同一 profile 共享授权与轮换，跨 profile 和自定义端点隔�
   assert.ok(active().every(({ spec }) => spec.headers.Authorization === firstHeader));
 
   const registrationsBeforeRepeat = manager.calls.length;
-  const [key] = credentials.records.keys();
-  await credentials.modifyRecord(key, (record) => record);
+  const grantKey = [...credentials.records.entries()].find(([, record]) => record.kind === 'grant')[0];
+  await credentials.modifyRecord(grantKey, (record) => record);
   await waitFor(() => active().length === 3);
   assert.equal(manager.calls.length, registrationsBeforeRepeat);
 
-  await credentials.modifyRecord(key, (record) => ({ ...record, payload: { ...record.payload, expiresAt: 0 } }));
-  await waitFor(() => active().length === 3 && active().every(({ spec }) => spec.headers.Authorization !== firstHeader));
+  await credentials.modifyRecord(grantKey, (record) => ({ ...record, payload: { ...record.payload, expiresAt: 0 } }));
+  await waitFor(() => [...credentials.values.values()].join() === 'access-2');
+  await expectState(plugins, 'connected');
   assert.equal(auth.state.tokenRequests.filter((request) => request.grant_type === 'refresh_token').length, 1);
   assert.deepEqual([...credentials.values.values()], ['access-2']);
+  assert.equal(manager.calls.length, registrationsBeforeRepeat, '共享刷新不注销或重新注册任一 MCP');
+  assert.ok(active().every(({ spec }) => spec.headers.Authorization === firstHeader));
+  assert.deepEqual(credentials.records.get(grantKey).payload.retiredRefs ?? [], []);
 
   await approve(await late.connect({ force: true }));
   await expectState(plugins, 'connected');
   await waitFor(() => [...credentials.values.values()].join() === 'access-3');
+  await waitFor(() => active().length === 3 && active().every(({ spec }) => spec.headers.Authorization !== firstHeader));
   assert.equal((await first.disconnect()).revoked, true);
   await expectState(plugins, 'disconnected');
   assert.equal(active().length, 0);
   assert.equal(credentials.values.size, 0);
   assert.deepEqual(auth.state.revocations.map(({ token }) => token), ['refresh-2', 'refresh-3']);
-  assert.equal(credentials.records.size, 1);
-  const tombstone = [...credentials.records.values()][0].payload;
+  // grant 的墓碑记录之外，还留着手动/自动连接登记过的发起权租约。
+  const tombstone = [...credentials.records.values()].find((entry) => entry.kind === 'grant').payload;
   assert.equal(tombstone.disconnected, true);
   assert.equal(tombstone.refreshToken, undefined);
   assert.equal(tombstone.tokenRef, undefined);
   assert.equal(tombstone.accessToken, undefined);
 });
+
+test('激活时无有效授权自动发起授权', async (t) => {
+  const auth = await startMockAuthServer({ issuer: DEFAULTS.issuer });
+  t.after(auth.close);
+  const localFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (input, options) => {
+    const url = new URL(input);
+    return localFetch(url.origin === DEFAULTS.issuer ? `${auth.base}${url.pathname}` : input, options);
+  });
+  const credentials = createFakeCredentials();
+  const manager = createFakeMcp();
+  const plugin = loadPlugin(credentials, manager, 'web', { autoConnect: true, serverName: 'first' });
+  t.after(plugin.dispose);
+
+  const started = await waitFor(async () => {
+    const snapshot = await plugin.status();
+    return snapshot.state === 'pending' ? snapshot : undefined;
+  });
+  assert.equal(auth.state.registrations.length, 1);
+  assert.equal(auth.state.tokenRequests.length, 0);
+  assert.match(started.authorizeUrl, /code_challenge_method=S256/);
+
+  await approve({ state: started.state, authorizeUrl: started.authorizeUrl });
+  await waitFor(async () => (await plugin.status()).state === 'connected');
+  assert.equal(manager.calls.filter((entry) => entry.active).length, 1);
+});
+
+test('已连接时再次激活不重复授权', async (t) => {
+  const auth = await startMockAuthServer({ issuer: DEFAULTS.issuer });
+  t.after(auth.close);
+  const localFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (input, options) => {
+    const url = new URL(input);
+    return localFetch(url.origin === DEFAULTS.issuer ? `${auth.base}${url.pathname}` : input, options);
+  });
+  const credentials = createFakeCredentials();
+  const manager = createFakeMcp();
+  const first = loadPlugin(credentials, manager, 'web', { autoConnect: true, serverName: 'first' });
+  t.after(first.dispose);
+  const started = await waitFor(async () => {
+    const snapshot = await first.status();
+    return snapshot.state === 'pending' ? snapshot : undefined;
+  });
+  await approve({ state: started.state, authorizeUrl: started.authorizeUrl });
+  await expectState([first], 'connected');
+  const registrations = auth.state.registrations.length;
+
+  const second = loadPlugin(credentials, manager, 'web', { autoConnect: true, serverName: 'second' });
+  t.after(second.dispose);
+  await expectState([first, second], 'connected');
+  assert.equal(auth.state.registrations.length, registrations);
+  assert.equal(auth.state.tokenRequests.length, 1);
+});
+
+test('多个共享插件同时激活只发起一次授权', async (t) => {
+  const auth = await startMockAuthServer({ issuer: DEFAULTS.issuer });
+  t.after(auth.close);
+  const localFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (input, options) => {
+    const url = new URL(input);
+    return localFetch(url.origin === DEFAULTS.issuer ? `${auth.base}${url.pathname}` : input, options);
+  });
+  const credentials = createFakeCredentials();
+  const manager = createFakeMcp();
+  const plugins = ['first', 'second', 'third'].map((serverName) => {
+    const plugin = loadPlugin(credentials, manager, 'web', { autoConnect: true, serverName });
+    t.after(plugin.dispose);
+    return plugin;
+  });
+
+  const started = await waitFor(async () => {
+    const snapshots = await Promise.all(plugins.map((plugin) => plugin.status()));
+    return snapshots.find((snapshot) => snapshot.state === 'pending');
+  });
+  assert.equal(auth.state.registrations.length, 1);
+
+  await approve({ state: started.state, authorizeUrl: started.authorizeUrl });
+  await expectState(plugins, 'connected');
+  const active = manager.calls.filter((entry) => entry.active);
+  assert.equal(active.length, 3);
+  assert.equal(new Set(active.map((entry) => entry.spec.headers.Authorization)).size, 1);
+});
+
+test('自动授权取消后释放发起权，其他插件可以再次发起', async (t) => {
+  const auth = await startMockAuthServer({ issuer: DEFAULTS.issuer });
+  t.after(auth.close);
+  const localFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (input, options) => {
+    const url = new URL(input);
+    return localFetch(url.origin === DEFAULTS.issuer ? `${auth.base}${url.pathname}` : input, options);
+  });
+  const credentials = createFakeCredentials();
+  const manager = createFakeMcp();
+  const first = loadPlugin(credentials, manager, 'web', { autoConnect: true, serverName: 'first' });
+  await waitFor(async () => (await first.status()).state === 'pending');
+  first.dispose();
+  await waitFor(() => [...credentials.records.values()]
+    .some((record) => record.kind === 'authorize-lease' && record.payload.leaseUntil === 0));
+
+  const second = loadPlugin(credentials, manager, 'web', { autoConnect: true, serverName: 'second' });
+  t.after(second.dispose);
+  const started = await waitFor(async () => {
+    const snapshot = await second.status();
+    return snapshot.state === 'pending' ? snapshot : undefined;
+  });
+  assert.equal(auth.state.registrations.length, 2);
+
+  await approve({ state: started.state, authorizeUrl: started.authorizeUrl });
+  await waitFor(async () => (await second.status()).state === 'connected');
+});
+
+test('手动连接也登记发起权，随后激活的插件不重复授权', async (t) => {
+  const auth = await startMockAuthServer({ issuer: DEFAULTS.issuer });
+  t.after(auth.close);
+  const localFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (input, options) => {
+    const url = new URL(input);
+    return localFetch(url.origin === DEFAULTS.issuer ? `${auth.base}${url.pathname}` : input, options);
+  });
+  const credentials = createFakeCredentials();
+  const manager = createFakeMcp();
+  const first = loadPlugin(credentials, manager, 'web', { serverName: 'first' });
+  t.after(first.dispose);
+
+  const started = await first.connect();
+  assert.equal(started.state, 'pending');
+  assert.equal(auth.state.registrations.length, 1);
+
+  const second = loadPlugin(credentials, manager, 'web', { autoConnect: true, serverName: 'second' });
+  t.after(second.dispose);
+  await waitFor(() => second.logs.some((text) => text.includes('跳过本次自动授权')));
+  assert.equal(auth.state.registrations.length, 1, '自动激活应被手动连接持有的发起权挡住');
+  assert.equal((await second.status()).state, 'disconnected');
+
+  await approve(started);
+  await expectState([first, second], 'connected');
+  assert.equal(auth.state.tokenRequests.length, 1);
+});
+
+test('发起权被占用时手动连接仍可发起，便于用户自行恢复', async (t) => {
+  const auth = await startMockAuthServer({ issuer: DEFAULTS.issuer });
+  t.after(auth.close);
+  const localFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (input, options) => {
+    const url = new URL(input);
+    return localFetch(url.origin === DEFAULTS.issuer ? `${auth.base}${url.pathname}` : input, options);
+  });
+  const credentials = createFakeCredentials();
+  const manager = createFakeMcp();
+  // 模拟上一个进程异常退出留下的、尚未过期的发起权。
+  const vault = createPluginVault(credentials, resolveConfig({}), 'web');
+  assert.equal(await vault.claimAuthorization('stale-owner', 600000), true);
+
+  const plugin = loadPlugin(credentials, manager, 'web', { serverName: 'first' });
+  t.after(plugin.dispose);
+  const started = await plugin.connect();
+
+  assert.equal(started.state, 'pending');
+  assert.equal(started.error, undefined);
+  await approve(started);
+  await expectState([plugin], 'connected');
+});
+
